@@ -13,6 +13,7 @@ import {TrustedOracleArbiter} from "@alkahest/arbiters/TrustedOracleArbiter.sol"
 
 // Our contracts
 import {PatchMarket} from "../src/PatchMarket.sol";
+import {PatchMarketArbiter} from "../src/PatchMarketArbiter.sol";
 import {MockUSDC} from "../src/MockUSDC.sol";
 
 contract DeployAll is Script {
@@ -38,18 +39,28 @@ contract DeployAll is Script {
         StringObligation stringObligation = new StringObligation(eas, schemaRegistry);
         console.log("StringObligation:", address(stringObligation));
 
-        // 3. Deploy MockUSDC
+        // 3. Deploy PatchMarketArbiter (wraps TrustedOracleArbiter with panel override)
+        PatchMarketArbiter patchMarketArbiter = new PatchMarketArbiter(trustedOracleArbiter);
+        console.log("PatchMarketArbiter:", address(patchMarketArbiter));
+
+        // 4. Deploy MockUSDC
         MockUSDC usdc = new MockUSDC();
         console.log("MockUSDC:", address(usdc));
 
-        // 4. Deploy PatchMarket
+        // 5. Deploy PatchMarket
         PatchMarket market = new PatchMarket(
             easAddress,
             payable(address(erc20Escrow)),
             payable(address(stringObligation)),
-            address(trustedOracleArbiter)
+            address(trustedOracleArbiter),
+            address(patchMarketArbiter)
         );
         console.log("PatchMarket:", address(market));
+
+        // 6. Link PatchMarketArbiter → PatchMarket (one-time init)
+        patchMarketArbiter.setPatchMarket(address(market));
+
+        // Token minting and oracle registration handled by deploy.ts
 
         vm.stopBroadcast();
 
@@ -58,6 +69,7 @@ contract DeployAll is Script {
         vm.serializeAddress(json, "eas", easAddress);
         vm.serializeAddress(json, "schemaRegistry", schemaRegistryAddress);
         vm.serializeAddress(json, "trustedOracleArbiter", address(trustedOracleArbiter));
+        vm.serializeAddress(json, "patchMarketArbiter", address(patchMarketArbiter));
         vm.serializeAddress(json, "erc20EscrowObligation", address(erc20Escrow));
         vm.serializeAddress(json, "stringObligation", address(stringObligation));
         vm.serializeAddress(json, "mockUSDC", address(usdc));

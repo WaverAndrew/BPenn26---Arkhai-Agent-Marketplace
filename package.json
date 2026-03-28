@@ -9,9 +9,11 @@
     "buyer": "npx tsx agents/buyer.ts",
     "seller": "npx tsx agents/seller.ts",
     "demo": "npx tsx scripts/demo.ts",
-    "dev": "cd frontend && npx vite --host"
+    "dev": "cd frontend && npx vite --host",
+    "mcp": "npx tsx mcp/src/index.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
     "tsx": "^4.19.0",
     "viem": "^2.38.3"
   },

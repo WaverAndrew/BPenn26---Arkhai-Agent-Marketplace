@@ -1,0 +1,19 @@
+{
+  "name": "patchmarket-mcp",
+  "version": "0.1.0",
+  "description": "MCP server for PatchMarket — lets AI agents interact with the on-chain code marketplace",
+  "type": "module",
+  "scripts": {
+    "start": "npx tsx src/index.ts",
+    "dev": "npx tsx src/index.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "viem": "^2.38.3",
+    "tsx": "^4.19.0"
+  },
+  "devDependencies": {
+    "@types/node": "^25.5.0",
+    "typescript": "^5.9.3"
+  }
+}

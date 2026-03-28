@@ -1,13 +1,16 @@
 /**
- * Buyer Agent
+ * Buyer Agent (v2)
  *
- * Autonomous agent that posts funded code tasks to the marketplace.
+ * Autonomous agent that posts funded code tasks with hidden test verification.
+ * - Computes testHash from test file content
  * - Creates escrow via Alkahest ERC20EscrowObligation
- * - Registers task in PatchMarket
- * - Monitors for settlement or expiry
+ * - Deposits buyer bond into PatchMarket
+ * - Registers task with hidden tests and challenge panel
+ * - Monitors for settlement, challenges, or expiry
  */
 import {
   ANVIL_KEYS,
+  PROTOCOL,
   loadDeployment,
   getPublicClient,
   getWalletClient,
@@ -15,52 +18,62 @@ import {
   ERC20EscrowABI,
   ERC20ABI,
   TaskTypes,
+  TaskStatuses,
 } from "../scripts/config.ts";
 import {
   parseEther,
-  encodeAbiParameters,
-  parseAbiParameters,
   keccak256,
   toHex,
   type Address,
   type Hex,
 } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 
-// Task specifications the buyer agent wants to post
+// Task specifications with hidden test files
 const TASK_SPECS = [
   {
     type: 0, // BugFix
     repo: "github.com/example/defi-protocol",
     spec: "Fix reentrancy vulnerability in Vault.sol withdraw function",
     reward: "50",
+    testFile: `// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+import "forge-std/Test.sol";
+contract VaultReentrancyTest is Test {
+    function test_cannotReenter() public { /* hidden test logic */ }
+    function test_withdrawUpdatesState() public { /* hidden test logic */ }
+}`,
   },
   {
     type: 1, // WriteTests
     repo: "github.com/example/token-bridge",
     spec: "Add Foundry fuzz tests for ERC20 bridge lock/unlock flow",
     reward: "30",
-  },
-  {
-    type: 3, // GasOptimize
-    repo: "github.com/example/nft-marketplace",
-    spec: "Optimize batch mint to reduce gas by 20%+",
-    reward: "75",
+    testFile: `// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+import "forge-std/Test.sol";
+contract BridgeFuzzTest is Test {
+    function test_fuzz_lockUnlock(uint256 amount) public { /* hidden */ }
+}`,
   },
 ];
 
 async function main() {
-  console.log("🤖 Buyer Agent starting...\n");
+  console.log("🤖 Buyer Agent (v2) starting...\n");
 
   const addrs = loadDeployment();
   const publicClient = getPublicClient();
   const buyerClient = getWalletClient(ANVIL_KEYS.buyer);
-  const oracleAddr = getWalletClient(ANVIL_KEYS.oracle).account.address;
+  const oracleAddr = privateKeyToAccount(ANVIL_KEYS.oracle).address;
+  const panelA = privateKeyToAccount(ANVIL_KEYS.panelA).address;
+  const panelB = privateKeyToAccount(ANVIL_KEYS.panelB).address;
+  const panelC = privateKeyToAccount(ANVIL_KEYS.panelC).address;
 
-  console.log(`  Buyer: ${buyerClient.account.address}`);
+  console.log(`  Buyer:  ${buyerClient.account.address}`);
   console.log(`  Oracle: ${oracleAddr}`);
+  console.log(`  Panel:  [${panelA}, ${panelB}, ${panelC}]`);
   console.log(`  PatchMarket: ${addrs.patchMarket}\n`);
 
-  // Check USDC balance
   const balance = await publicClient.readContract({
     address: addrs.mockUSDC as Address,
     abi: ERC20ABI,
@@ -75,17 +88,25 @@ async function main() {
 
     const repoHash = keccak256(toHex(spec.repo));
     const specHash = keccak256(toHex(spec.spec));
+    const testHash = keccak256(toHex(spec.testFile));
     const rewardAmount = parseEther(spec.reward);
-    const deadline = BigInt(Math.floor(Date.now() / 1000) + 86400); // 24h
+    const deadline = BigInt(Math.floor(Date.now() / 1000) + 7 * 86400); // 7 days
+    const escrowExpiry = deadline + BigInt(7 * 86400); // +7 days buffer
 
-    // Get next task ID to pre-compute demand
+    // Compute buyer bond
+    const buyerBondBps = await publicClient.readContract({
+      address: addrs.patchMarket as Address,
+      abi: PatchMarketABI,
+      functionName: "buyerBondBps",
+    });
+    const buyerBond = (rewardAmount * buyerBondBps) / 10000n;
+
     const nextTaskId = await publicClient.readContract({
       address: addrs.patchMarket as Address,
       abi: PatchMarketABI,
       functionName: "nextTaskId",
     });
 
-    // 1. Encode demand using PatchMarket helper
     const demandData = await publicClient.readContract({
       address: addrs.patchMarket as Address,
       abi: PatchMarketABI,
@@ -93,7 +114,7 @@ async function main() {
       args: [nextTaskId, repoHash, specHash, oracleAddr],
     });
 
-    // 2. Approve ERC20 escrow contract to spend tokens
+    // 1. Approve + create escrow
     console.log(`   Approving ${spec.reward} USDC for escrow...`);
     let hash = await buyerClient.writeContract({
       address: addrs.mockUSDC as Address,
@@ -103,7 +124,6 @@ async function main() {
     });
     await publicClient.waitForTransactionReceipt({ hash });
 
-    // 3. Create escrow via Alkahest
     console.log(`   Depositing into Alkahest escrow...`);
     hash = await buyerClient.writeContract({
       address: addrs.erc20EscrowObligation as Address,
@@ -111,27 +131,36 @@ async function main() {
       functionName: "doObligation",
       args: [
         {
-          arbiter: addrs.trustedOracleArbiter as Address,
+          arbiter: addrs.patchMarketArbiter as Address,
           demand: demandData as Hex,
           token: addrs.mockUSDC as Address,
           amount: rewardAmount,
         },
-        deadline,
+        escrowExpiry,
       ],
     });
     const receipt = await publicClient.waitForTransactionReceipt({ hash });
 
-    // EscrowMade(bytes32 indexed escrow, address indexed buyer) — UID in topics[1]
     const escrowLog = receipt.logs.find(
       (l) => l.address.toLowerCase() === (addrs.erc20EscrowObligation as string).toLowerCase()
         && l.topics.length >= 2
     );
     const escrowUid = escrowLog!.topics[1] as Hex;
+    console.log(`   Escrow UID: ${escrowUid.slice(0, 18)}...`);
 
-    console.log(`   Escrow UID: ${escrowUid}`);
+    // 2. Approve buyer bond for PatchMarket
+    console.log(`   Approving ${Number(buyerBond) / 1e18} USDC buyer bond...`);
+    hash = await buyerClient.writeContract({
+      address: addrs.mockUSDC as Address,
+      abi: ERC20ABI,
+      functionName: "approve",
+      args: [addrs.patchMarket as Address, buyerBond],
+    });
+    await publicClient.waitForTransactionReceipt({ hash });
 
-    // 4. Register task in PatchMarket
-    console.log(`   Registering task in marketplace...`);
+    // 3. Register task with hidden tests
+    console.log(`   Registering task with hidden tests...`);
+    console.log(`   Test hash: ${testHash.slice(0, 18)}...`);
     hash = await buyerClient.writeContract({
       address: addrs.patchMarket as Address,
       abi: PatchMarketABI,
@@ -143,13 +172,18 @@ async function main() {
         repoHash,
         specHash,
         oracleAddr,
+        testHash,
+        `QmEncrypted_${nextTaskId}`, // encrypted test CID (simulated)
+        [panelA, panelB, panelC] as readonly [Address, Address, Address],
         deadline,
+        0n, // use default challenge window
         escrowUid,
       ],
     });
     await publicClient.waitForTransactionReceipt({ hash });
 
-    console.log(`   ✅ Task #${nextTaskId} created successfully!`);
+    console.log(`   ✅ Task #${nextTaskId} created with hidden test verification!`);
+    console.log(`      Buyer bond: ${Number(buyerBond) / 1e18} USDC`);
   }
 
   // Summary
@@ -166,9 +200,7 @@ async function main() {
     functionName: "balanceOf",
     args: [buyerClient.account.address],
   });
-  console.log(
-    `💰 Buyer USDC remaining: ${Number(finalBalance) / 1e18}`
-  );
+  console.log(`💰 Buyer USDC remaining: ${Number(finalBalance) / 1e18}`);
 }
 
 main().catch(console.error);
