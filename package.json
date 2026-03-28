@@ -1,0 +1,22 @@
+{
+  "name": "onchain-patch-exchange",
+  "version": "1.0.0",
+  "description": "On-chain marketplace for Solidity contributions with Arkhai Alkahest escrow",
+  "type": "module",
+  "scripts": {
+    "deploy": "npx tsx scripts/deploy.ts",
+    "oracle": "npx tsx oracle/index.ts",
+    "buyer": "npx tsx agents/buyer.ts",
+    "seller": "npx tsx agents/seller.ts",
+    "demo": "npx tsx scripts/demo.ts",
+    "dev": "cd frontend && npx vite --host"
+  },
+  "dependencies": {
+    "tsx": "^4.19.0",
+    "viem": "^2.38.3"
+  },
+  "devDependencies": {
+    "@types/node": "^25.5.0",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,5 @@
+@alkahest/=lib/alkahest/contracts/src/
+@eas/=lib/alkahest/contracts/lib/eas-contracts/contracts/
+@openzeppelin/=lib/alkahest/contracts/lib/openzeppelin-contracts/
+forge-std/=lib/forge-std/src/
+@test/=lib/alkahest/contracts/test/
